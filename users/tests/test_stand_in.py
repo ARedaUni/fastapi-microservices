@@ -10,22 +10,20 @@ tests with -- so what must match is the shape: route, status, content type,
 and the members every key carries.
 """
 
-from typing import Iterator
+from typing import Dict, Iterator, Tuple
 
 import httpx
+import jwt
 import pytest
-from cryptography.hazmat.primitives.asymmetric import rsa
 from httpx import AsyncClient
 from testkit.stubs.users import JWKS_PATH, UsersStub
+
+from app.core.config import settings
 
 
 @pytest.fixture()
 def stand_in() -> Iterator[UsersStub]:
     stub = UsersStub()
-    stub.publish(
-        rsa.generate_private_key(public_exponent=65537, key_size=2048).public_key(),
-        kid="any-consumer-key",
-    )
     stub.start()
     yield stub
     stub.stop()
@@ -43,3 +41,32 @@ async def test_the_stand_in_publishes_keys_shaped_as_users_does(
     assert [sorted(k) for k in stubbed.json()["keys"]] == [
         sorted(k) for k in real.json()["keys"]
     ]
+
+
+def _shape(token: str) -> Tuple[Dict[str, type], Dict[str, type]]:
+    """Each header field and claim, mapped to the type of its value."""
+    header = jwt.get_unverified_header(token)
+    claims = jwt.decode(token, options={"verify_signature": False})
+    return (
+        {name: type(value) for name, value in header.items()},
+        {name: type(value) for name, value in claims.items()},
+    )
+
+
+async def test_the_stand_in_mints_tokens_shaped_as_users_issues_them(
+    client: AsyncClient, stand_in: UsersStub
+):
+    """What canvas is tested with must be what canvas is sent: a real login for
+    canvas, against the stand-in's default token.
+    """
+    res = await client.post(
+        "/api/v1/login/",
+        data={
+            "username": settings.FIRST_USER_EMAIL,
+            "password": settings.FIRST_USER_PASSWORD.get_secret_value(),
+            "audience": "canvas",
+        },
+    )
+    assert res.status_code == 200, res.json()
+
+    assert _shape(stand_in.mint()) == _shape(res.json()["access_token"])

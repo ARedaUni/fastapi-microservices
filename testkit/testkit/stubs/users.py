@@ -1,36 +1,77 @@
-"""users, as far as another service can tell: an HTTP server publishing a key set.
+"""users, as far as another service can tell: it signs tokens and publishes the key.
 
-The only stand-in for users. A consumer fetches signing keys over real HTTP, so
-this sits on the network, not inside the consumer's code, and everything the
-consumer does with the answer runs unpatched.
+The only stand-in for users. It does users' two halves of auth: mint() signs a
+token the way users' /login does, and an HTTP server publishes the public key
+at users' JWKS route. A consumer fetches the key over real HTTP and checks the
+token with its own, unpatched code.
 
-users owns it: users' own suite asks this and the real users the same question
-and fails if the answers differ in shape (users/tests/test_stand_in.py). A
-consumer that needs users to behave differently changes this, and users' suite
-says whether users really does.
+users owns it: users' own suite asks this and the real users the same
+questions -- the key set, and a login token -- and fails if the answers differ
+in shape (users/tests/test_stand_in.py). A consumer that needs users to behave
+differently changes this, and users' suite says whether users really does.
 """
 
 import json
 import threading
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Dict, Optional
 
+import jwt
+from cryptography.hazmat.primitives.asymmetric import rsa
 from jwt.algorithms import RSAAlgorithm
 
 JWKS_PATH = "/.well-known/jwks.json"  # users' real route
 
 
 class UsersStub:
+    issuer = "http://users.test"  # a consumer's JWT_ISSUER must match it
+    kid = "stand-in-key"
+
     def __init__(self) -> None:
-        self.jwks: Dict[str, Any] = {"keys": []}
-        self.requests = 0  # trips to the key set; a test can assert one did not happen
+        # Made per process and never written anywhere: nothing to commit.
+        self._key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
         self.port = 0
         self._server: Optional[ThreadingHTTPServer] = None
+        self.reset()
 
-    def publish(self, public_key: Any, *, kid: str) -> None:
-        """Publish one RSA public key, shaped as users shapes its own."""
-        jwk = RSAAlgorithm.to_jwk(public_key, as_dict=True)
-        self.jwks = {"keys": [{**jwk, "kid": kid, "use": "sig", "alg": "RS256"}]}
+    def reset(self) -> None:
+        """Publish only this stand-in's key, and forget every fetch so far."""
+        jwk = RSAAlgorithm.to_jwk(self._key.public_key(), as_dict=True)
+        self.jwks: Dict[str, Any] = {
+            "keys": [{**jwk, "kid": self.kid, "use": "sig", "alg": "RS256"}]
+        }
+        self.requests = 0  # trips to the key set; a test can assert one did not happen
+
+    def mint(
+        self,
+        *,
+        sub: str = "1",
+        aud: Any = "canvas",
+        iss: Optional[str] = None,
+        expires_in: timedelta = timedelta(minutes=10),
+        key: Any = None,
+        kid: Optional[str] = None,
+    ) -> str:
+        """A token as users' /login issues it: one audience, the service asked for.
+
+        Every argument is a value a consumer's case may need to change -- an
+        expired token, another audience or issuer, a key users never published
+        (`key`), a kid it never published (`kid`). The shape is not one of them.
+        """
+        now = datetime.now(timezone.utc)
+        return jwt.encode(
+            {
+                "iss": iss or self.issuer,
+                "sub": sub,
+                "aud": aud,
+                "iat": now,
+                "exp": now + expires_in,
+            },
+            key=key or self._key,
+            algorithm="RS256",
+            headers={"kid": kid or self.kid},
+        )
 
     @property
     def jwks_url(self) -> str:
