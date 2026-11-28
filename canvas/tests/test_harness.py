@@ -66,7 +66,9 @@ def test_no_test_replaces_a_collaborator():
             continue
         for number, line in enumerate(path.read_text().splitlines(), start=1):
             patched = "monkeypatch" + ".setattr(" in line
-            overridden = "dependency_overrides" + "[" in line and "get_session" not in line
+            overridden = (
+                "dependency_overrides" + "[" in line and "get_session" not in line
+            )
             if patched or overridden:
                 replaced.append(f"{path.name}:{number}: {line.strip()}")
     assert replaced == []
