@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lesson 0001: Coupling and Information Hiding</title>
+<style>
+  :root {
+    --ink: #1a1a1a;
+    --paper: #fdfdf8;
+    --accent: #8b2500;
+    --muted: #6b6b6b;
+    --panel: #f4f4ec;
+    --rule: #ddd;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --ink: #e8e6df;
+      --paper: #1b1a18;
+      --accent: #e0835f;
+      --muted: #a09d94;
+      --panel: #26251f;
+      --rule: #3a3933;
+    }
+  }
+  body {
+    font-family: Georgia, 'Times New Roman', serif;
+    color: var(--ink);
+    background: var(--paper);
+    max-width: 40rem;
+    margin: 0 auto;
+    padding: 3rem 1rem 5rem;
+    line-height: 1.65;
+    font-size: 1.05rem;
+  }
+  h1 { font-size: 1.9rem; line-height: 1.2; margin-bottom: 0.25rem; }
+  h2 { font-size: 1.3rem; margin-top: 2.5rem; }
+  a { color: var(--accent); }
+  .meta { color: var(--muted); font-size: 0.9rem; margin-bottom: 0.5rem; }
+  .mission { font-style: italic; color: var(--muted); margin-bottom: 2rem; }
+  .objective { border-left: 3px solid var(--accent); padding: 0.5rem 1rem; margin: 2rem 0; }
+  code, pre { font-family: ui-monospace, 'SF Mono', Menlo, monospace; font-size: 0.85em; }
+  pre { background: var(--panel); padding: 1rem; overflow-x: auto; line-height: 1.45; }
+  blockquote { margin: 1.5rem 0; padding-left: 1rem; border-left: 2px solid var(--rule); color: var(--muted); }
+  table { border-collapse: collapse; width: 100%; font-size: 0.92rem; margin: 1rem 0; display: block; overflow-x: auto; }
+  th, td { text-align: left; padding: 0.4rem 0.6rem; border-bottom: 1px solid var(--rule); vertical-align: top; }
+  th { font-weight: 600; }
+  figure { margin: 2rem 0; }
+  figcaption { color: var(--muted); font-size: 0.85rem; margin-top: 0.5rem; }
+  .quiz li { margin-bottom: 1.25rem; }
+  details summary { cursor: pointer; color: var(--accent); }
+  .reading-list { background: var(--panel); padding: 1rem 1.25rem; margin: 2rem 0; }
+  .reading-list h2 { margin-top: 0; }
+  .reading-list li { margin-bottom: 0.75rem; }
+  .resource-kind { color: var(--muted); font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.03em; }
+  footer { margin-top: 3.5rem; padding-top: 1.5rem; border-top: 1px solid var(--rule); color: var(--muted); font-size: 0.9rem; }
+  nav.lessons { display: flex; justify-content: space-between; font-size: 0.9rem; margin-top: 2rem; }
+  @media print {
+    details { display: block; }
+    details summary { display: none; }
+    details > * { display: block; }
+    li, pre, figure { page-break-inside: avoid; }
+    nav.lessons, .follow-up { display: none; }
+    body { max-width: none; padding: 0; }
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>Coupling and Information Hiding</h1>
+  <p class="meta">Lesson 0001 · Building Microservices, Ch 2 (pp. 57–77) · 20 Nov 2026</p>
+  <p class="mission">Part of your mission to explain and defend the boundary decisions in fastapi-microservices from real experience, not by quoting the book.</p>
+</header>
+
+<div class="objective">
+  <strong>After this lesson you'll be able to</strong> look at two services, list the assumptions one makes about the other, and say which changes stay on one side and which ripple across, naming the coupling type involved.
+</div>
+
+<h2>One test for a boundary</h2>
+<p>A good boundary is one where <strong>most changes land on just one side of it</strong>. Everything else in Chapter 2 is a way to achieve that. Newman's tool for this comes from David Parnas (<a href="https://blog.acolyer.org/2016/09/05/on-the-criteria-to-be-used-in-decomposing-systems-into-modules/">Colyer's summary</a>):</p>
+<blockquote>"The connections between modules are the assumptions which the modules make about each other."</blockquote>
+<p>Coupling isn't measured in imports or HTTP calls. It's measured in <em>assumptions</em>. Every assumption is something the other side can no longer change freely.</p>
+
+<h2>Example 1: what canvas assumes about users</h2>
+<p><code>users</code> signs JWTs with a private key. <code>canvas</code> checks them against the public keys published at the JWKS endpoint. Tokens are <strong>signed, not encrypted</strong>: anyone can <em>decode</em> one and read it. Only <em>verifying</em> the signature makes it trustworthy. (Think of a postcard with a wax seal.)</p>
+<figure>
+<pre>
+ Client                 users (ISSUER)                 canvas (VERIFIER)
+   │── POST /login ────────►│                                 │
+   │◄──── signed token ─────│ sign with PRIVATE key           │
+   │── POST /claims  Bearer <token> ─────────────────────────►│
+   │                        │◄── GET jwks.json (unknown kid) ──│
+   │                        │─── public keys ─────────────────►│
+   │                        │              verify sig; check iss, aud, exp
+   │                        │              owner = sub  →  "42"
+</pre>
+<figcaption>canvas talks to users only when it meets a kid it hasn't seen, not on every request.</figcaption>
+</figure>
+<table>
+  <thead><tr><th>canvas assumes…</th><th>where</th></tr></thead>
+  <tbody>
+    <tr><td>Keys are published at <code>http://users-service/.well-known/jwks.json</code></td><td><code>k8s/canvas.yaml:29</code></td></tr>
+    <tr><td><code>iss</code> is exactly <code>http://users-service</code></td><td><code>k8s/canvas.yaml:28</code></td></tr>
+    <tr><td>Tokens are signed with RS256 (pinned)</td><td><code>security.py:11</code></td></tr>
+    <tr><td>The token carries <code>aud: canvas</code>, plus <code>exp</code>, <code>iss</code> and <code>sub</code></td><td><code>security.py:84</code></td></tr>
+    <tr><td>Each token's <code>kid</code> names a key in the set (<em>not</em> one fixed key, so users can rotate keys)</td><td><code>security.py:31</code></td></tr>
+    <tr><td><strong><code>sub</code> stays stable for good</strong>, because it's stored as <code>Claim.owner</code></td><td><code>models/claims.py:37</code></td></tr>
+  </tbody>
+</table>
+<p>The last assumption is the dangerous one. If <code>users</code> changed <code>sub</code> from the user's id to their email, nothing would crash. The owners stored on existing claims would simply stop matching anyone's token, so people would be locked out of their own claims and no error would be raised. <strong>An assumption that gets saved as data fails silently.</strong></p>
+
+<h2>Example 2: MusicCorp's Shipping Manifest</h2>
+<p>In the book, Order Processor sends a Shipping Manifest to Warehouse, and Warehouse forwards it, untouched, to Shipping (Fig 2-4). When Shipping changes the manifest format, all three services change, and they may have to deploy together. Newman's fixes: let Warehouse build the manifest itself from data it already has (Fig 2-6), or have Warehouse treat the manifest as an opaque blob it never looks inside.</p>
+
+<h2>The principle: four types of coupling</h2>
+<figure>
+<pre>
+LOOSE ─────────────────────────────────────────────────────► TIGHT
+ DOMAIN           PASS-THROUGH         COMMON            CONTENT
+ "I use your      "I carry data for    "We both use      "I reach into
+  features"        someone further"     the same data"    YOUR insides"
+</pre>
+<figcaption>After Newman, Fig 2-1.</figcaption>
+</figure>
+<table>
+  <thead><tr><th>Type</th><th>In your repo</th><th>Fix</th></tr></thead>
+  <tbody>
+    <tr><td><strong>Domain</strong></td><td>canvas → users for keys</td><td>Fine. Watch the fan-out, and watch <em>temporal</em> coupling (both services must be up at once). Your key cache already avoids most of it.</td></tr>
+    <tr><td><strong>Pass-through</strong></td><td>(hypothetical) canvas forwards <code>display_name</code> for notifications</td><td>Let the service that needs the data fetch it from the service that owns it (users), using <code>sub</code></td></tr>
+    <tr><td><strong>Common</strong></td><td>Avoided: one DB per service. Alembic would have dropped the other service's tables.</td><td>One owner. Everyone else sends it requests.</td></tr>
+    <tr><td><strong>Content</strong></td><td>(hypothetical) leaderboard UPDATEs canvas's <code>claim</code> table</td><td>Never. It skips canvas's state rules (<code>confirmed → released</code> isn't allowed) <em>and</em> its Redis events.</td></tr>
+  </tbody>
+</table>
+<p>The interview-grade reason for separate databases isn't the Alembic clash. That's only the symptom. The reason is that <strong>a private schema is a schema you can change freely</strong>. Once another service can read it, it's a contract nobody agreed to.</p>
+<p>Two rules worth remembering: <em>a request to a service is something that service can refuse</em>, and <em>a service that's just a thin CRUD wrapper over a database is a sign of weak cohesion</em> (Newman, pp. 73–74).</p>
+
+<h2>Check yourself</h2>
+<ol class="quiz">
+  <li>A JWT is signed, not encrypted. What does the signature prove, and what does it <em>not</em> do?
+    <details><summary>Answer</summary><p>It proves who wrote the token (only the holder of the private key could) and that it hasn't been changed since. It doesn't hide anything: anyone can decode the token and read the payload.</p></details>
+  </li>
+  <li><code>users</code> renames its Kubernetes Service from <code>users-service</code> to <code>identity-service</code>. What happens to canvas, and does it fail loudly or silently?
+    <details><summary>Answer</summary><p>It fails loudly. The Service name is the DNS name, and canvas has it hard-coded in both <code>JWKS_URL</code> and <code>JWT_ISSUER</code>. The key fetch fails and every request gets a 401. The name is part of the contract.</p></details>
+  </li>
+  <li>Both services read and write a <code>banned_subjects</code> table in a shared database. Name the coupling type and give a better design.
+    <details><summary>Answer</summary><p>Common coupling. Banning is about identity, so <code>users</code> should own it and simply stop issuing tokens to banned users. canvas then needs no table at all.</p></details>
+  </li>
+  <li>Why is content coupling worse than common coupling, even though both involve two services touching the same data?
+    <details><summary>Answer</summary><p>With common coupling, everyone knows the data is shared. With content coupling, the owner doesn't know an outsider is writing to its tables. The writes skip its rules and side effects (state transitions, events), and the owner can't safely refactor its own schema.</p></details>
+  </li>
+  <li>An interviewer says: "Just give each service its own Postgres schema and its own <code>alembic_version</code> table in one database. Why separate databases?" How do you answer?
+    <details><summary>Answer</summary><p>That fixes the tooling clash but not the coupling. A shared database makes crossing the boundary easy and invisible, so the tables slowly turn into an unspoken contract. Separate databases make crossing it a deliberate act. Each team keeps its schema private and can migrate without coordinating. (They also stop one service's slow query from starving the other, which Newman calls resource contention.)</p></details>
+  </li>
+</ol>
+
+<section class="reading-list" aria-labelledby="reading-list">
+  <h2 id="reading-list">Reading list</h2>
+  <ul>
+    <li><span class="resource-kind">Paper summary</span><br>
+      <a href="https://blog.acolyer.org/2016/09/05/on-the-criteria-to-be-used-in-decomposing-systems-into-modules/">Adrian Colyer on Parnas, "On the Criteria to Be Used in Decomposing Systems into Modules"</a>. Where information hiding comes from. Newman recommends it directly.</li>
+    <li><span class="resource-kind">Article</span><br>
+      <a href="https://jwt.io/introduction">jwt.io: Introduction to JSON Web Tokens</a>. Header, payload and signature, with a decoder you can paste your own tokens into.</li>
+    <li><span class="resource-kind">Spec</span><br>
+      <a href="https://www.rfc-editor.org/rfc/rfc7519">RFC 7519: JSON Web Token</a>. §4.1 defines <code>iss</code>, <code>sub</code>, <code>aud</code> and <code>exp</code> exactly.</li>
+    <li><span class="resource-kind">Article</span><br>
+      <a href="https://martinfowler.com/articles/microservices.html">Lewis &amp; Fowler, "Microservices"</a>. The 2014 article that defined the style. See its section on decentralised data management.</li>
+  </ul>
+</section>
+
+<nav class="lessons">
+  <span></span>
+</nav>
+<p><a href="../cheat-sheet.md">Cheat sheet</a> · <a href="../glossary.md">Glossary</a> · <a href="../plan.md">Plan</a></p>
+
+<footer class="follow-up">
+  Questions? Run <code>/teach-me building microservices</code>. Your tutor remembers where you left off.
+</footer>
+
+</body>
+</html>
