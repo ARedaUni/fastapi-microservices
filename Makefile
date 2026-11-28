@@ -43,6 +43,9 @@ tests:  ## Run tests
 .PHONY: integration
 integration:  ## Run canvas' integration tests on the host: needs Docker, not the cluster
 	@echo "🧪 Running canvas against its own Postgres and Redis..."
+	@# Once, up front: otherwise all 8 workers pull the same images at once on a
+	@# fresh CI runner. Already-present images make this a no-op locally.
+	@docker pull -q postgres:12 >/dev/null && docker pull -q redis:alpine >/dev/null
 	@cd canvas && uv run --no-project --python 3.13 --with-requirements requirements-dev.txt \
 		python -m pytest -n 8 -p no:randomly tests --cov app --cov-report=term-missing:skip-covered --cov-fail-under 90
 
