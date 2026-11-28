@@ -8,7 +8,6 @@ import json
 import os
 from pathlib import Path
 
-import pytest
 from alembic.config import Config
 from alembic.script import ScriptDirectory
 from sqlalchemy import text
@@ -26,18 +25,24 @@ def test_this_worker_talks_to_its_own_containers():
 
 
 def test_no_two_workers_share_a_container():
-    entries = [json.loads(p.read_text()) for p in containers.registry_dir().glob("*.json")]
+    entries = [
+        json.loads(p.read_text()) for p in containers.registry_dir().glob("*.json")
+    ]
     for kind in ("postgres", "redis"):
         addresses = [e[kind] for e in entries]
         assert len(addresses) == len(set(addresses)), f"two workers share {kind}"
 
 
 async def test_the_schema_is_the_migrated_one():
-    head = ScriptDirectory.from_config(Config(str(CANVAS / "alembic.ini"))).get_current_head()
+    head = ScriptDirectory.from_config(
+        Config(str(CANVAS / "alembic.ini"))
+    ).get_current_head()
     async with SessionLocal() as s:
         version = await s.scalar(text("SELECT version_num FROM alembic_version"))
         constraint = await s.scalar(
-            text("SELECT conname FROM pg_constraint WHERE conname = 'no_overlapping_live_claims'")
+            text(
+                "SELECT conname FROM pg_constraint WHERE conname = 'no_overlapping_live_claims'"
+            )
         )
     assert version == head
     assert constraint == "no_overlapping_live_claims"
@@ -47,3 +52,21 @@ def test_spec_1_adds_no_migration():
     """There is one canvas by design, so the schema is not reshaped to suit tests."""
     heads = ScriptDirectory.from_config(Config(str(CANVAS / "alembic.ini"))).get_heads()
     assert heads == ["5e2a9c1f7b30"]
+
+
+def test_no_test_replaces_a_collaborator():
+    """Postgres, Redis and users run for real; a fake has to be argued in here.
+
+    The one override allowed is the race test's get_session: it still hands the
+    API a real session, only one whose transaction began earlier.
+    """
+    replaced = []
+    for path in sorted(Path(__file__).parent.glob("*.py")):
+        if path.name == Path(__file__).name:
+            continue
+        for number, line in enumerate(path.read_text().splitlines(), start=1):
+            patched = "monkeypatch" + ".setattr(" in line
+            overridden = "dependency_overrides" + "[" in line and "get_session" not in line
+            if patched or overridden:
+                replaced.append(f"{path.name}:{number}: {line.strip()}")
+    assert replaced == []

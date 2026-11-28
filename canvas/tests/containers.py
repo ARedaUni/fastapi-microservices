@@ -21,16 +21,16 @@ import pytest
 from testcontainers.postgres import PostgresContainer
 from testcontainers.redis import RedisContainer
 
+from tests.users_stub import users
+
 POSTGRES_IMAGE = "postgres:12"  # k8s/postgres.yaml
 REDIS_IMAGE = "redis:alpine"  # k8s/redis.yaml
 CANVAS = Path(__file__).resolve().parent.parent
 
-# Settings canvas reads that no container decides. JWKS_URL points nowhere
-# until the users stub replaces it.
+# Settings canvas reads that no container decides.
 FIXED_ENV = {
     "PROJECT_NAME": "canvas-integration",
     "JWT_ISSUER": "http://users.test",
-    "JWKS_URL": "http://127.0.0.1:9/.well-known/jwks.json",
 }
 
 _started: List[Any] = []
@@ -92,12 +92,14 @@ def pytest_load_initial_conftests(early_config: pytest.Config) -> None:
                 "POSTGRES_PASSWORD": "unused",
                 "REDIS_HOST": "unused",
                 "REDIS_PORT": "0",
+                "JWKS_URL": "http://unused",
             }
         )
         return
 
     # One after the other: started together, both race to create the Ryuk
     # reaper container and the loser fails on a name conflict.
+    users.start()
     pg = _start_postgres()
     redis = _start_redis()
     _started.extend([pg, redis])
@@ -113,10 +115,13 @@ def pytest_load_initial_conftests(early_config: pytest.Config) -> None:
             "POSTGRES_PASSWORD": pg.password,
             "REDIS_HOST": redis_host,
             "REDIS_PORT": redis_port,
+            "JWKS_URL": users.jwks_url,
         }
     )
     (registry_dir() / f"{worker_id()}.json").write_text(
-        json.dumps({"postgres": postgres_address, "redis": f"{redis_host}:{redis_port}"})
+        json.dumps(
+            {"postgres": postgres_address, "redis": f"{redis_host}:{redis_port}"}
+        )
     )
 
     # The schema production gets: migrations, never metadata.create_all().

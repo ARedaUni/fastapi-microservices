@@ -1,23 +1,28 @@
 import asyncio
+import threading
+import time
 from datetime import datetime, timedelta, timezone
-from typing import Any, AsyncIterator, Dict, List
+from typing import Any, AsyncIterator, Dict, Iterator, List
+from uuid import uuid4
 
 import jwt
 import pytest
+import uvicorn
 from asgi_lifespan import LifespanManager
 from cryptography.hazmat.primitives.asymmetric import rsa
 from httpx import ASGITransport, AsyncClient
 from jwt.algorithms import RSAAlgorithm
 from sqlalchemy import delete
-from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_publisher, get_session, get_subscriber
+from app.adapters.redis_publisher import CLAIMS_CHANNEL, RedisPublisher, create_client
 from app.core import security
 from app.core.config import settings
-from app.core.database import SessionLocal, engine
+from app.core.database import SessionLocal
 from app.main import app
 from app.models.claims import Claim
 from app.schemas.claim import ClaimRead
+from tests.users_stub import users
 
 # A key users never signed anything with, standing in for the one it did.
 # canvas cannot tell the difference, which is the property being relied on.
@@ -63,89 +68,128 @@ def auth(**kwargs: Any) -> Dict[str, str]:
     return {"Authorization": f"Bearer {mint(**kwargs)}"}
 
 
-@pytest.fixture()
-def jwks_fetches() -> List[int]:
-    """One entry per trip to the issuer's key set.
-
-    Exists so a test can assert a fetch that must *not* happen: "did not go out"
-    is only observable by owning the thing that would have gone.
-    """
-    return []
-
-
 @pytest.fixture(autouse=True)
-def published_keys(monkeypatch: pytest.MonkeyPatch, jwks_fetches: List[int]) -> None:
-    """Stand in for users' JWKS endpoint.
+def published_keys() -> None:
+    """users publishes this run's key, and canvas starts every test knowing nothing.
 
-    The seam is the network fetch and nothing else, so kid lookup, signature,
-    iss, aud and exp all still run for real.
+    The key-set cache and the absent-kid memory are both process-global, so one
+    test's fetch or forgery would otherwise decide the next test's answer.
     """
-
-    def fetch_data() -> Dict[str, Any]:
-        jwks_fetches.append(1)
-        return JWKS
-
-    monkeypatch.setattr(security.jwks_client, "fetch_data", fetch_data)
-    # Absent-kid memory is process-global, so one test's forgery would otherwise
-    # decide the next test's answer.
+    users.jwks = JWKS
+    users.requests = 0
+    if security.jwks_client.jwk_set_cache is not None:
+        security.jwks_client.jwk_set_cache.jwk_set_with_timestamp = None
     security._unknown_kids.clear()
 
 
-@pytest.fixture()
-async def connection():
-    async with engine.begin() as conn:
-        yield conn
-        await conn.rollback()
+@pytest.fixture(autouse=True)
+async def blank_canvas() -> None:
+    """Every test starts on an empty grid.
 
-
-@pytest.fixture()
-async def session(connection: AsyncConnection):
-    # Bound to a connection that already has a transaction, so the session's
-    # own commits and rollbacks become savepoints and the rollback above still
-    # undoes them. A handler can roll back and carry on, as it can in production.
-    async with AsyncSession(
-        connection, expire_on_commit=False, join_transaction_mode="create_savepoint"
-    ) as _session:
-        yield _session
+    Requests use canvas' own sessions and really commit, so the reset is a
+    delete, not a rollback. No other worker can see this database.
+    """
+    async with SessionLocal() as s:
+        await s.execute(delete(Claim))
+        await s.commit()
 
 
 @pytest.fixture(autouse=True)
-async def override_dependency(session: AsyncSession):
-    app.dependency_overrides[get_session] = lambda: session
+def no_leftover_overrides() -> Iterator[None]:
+    yield
+    app.dependency_overrides.clear()
 
 
-class FakeEventBus:
-    """In-memory stand-in for RedisPublisher -- the fake the decision doc
-    describes, so tests never stand up real Redis to prove claim_tile
-    publishes.
+@pytest.fixture()
+async def session() -> AsyncIterator[AsyncSession]:
+    """The test's own connection, for setting rows up and reading them back."""
+    async with SessionLocal() as s:
+        yield s
 
-    Round-trips through the same asyncio.Queue a real subscribe() drains, so a
-    test can hit the API and then read back what a live SSE client would have
-    seen, not just that publish_claim_event was called.
+
+class Events:
+    """What a live tab would have heard on `canvas:claims`, read off real Redis.
+
+    published() puts a marker on the channel and reads up to it. Redis delivers
+    one channel's messages in the order it received them, so everything canvas
+    published before the marker has arrived by then -- which is what makes
+    "nothing was published" a firm answer instead of a timeout.
     """
 
     def __init__(self) -> None:
-        self.published: List[ClaimRead] = []
-        self._queue: "asyncio.Queue[str]" = asyncio.Queue()
+        self._client = create_client()
+        self._pubsub = self._client.pubsub()
 
-    async def publish_claim_event(self, event: ClaimRead) -> None:
-        self.published.append(event)
-        await self._queue.put(event.model_dump_json())
+    async def listen(self) -> None:
+        await self._pubsub.subscribe(CLAIMS_CHANNEL)
+        while (await self._pubsub.get_message(timeout=1)) is None:
+            pass  # until Redis confirms the subscription
 
-    async def subscribe(self) -> AsyncIterator[str]:
-        while True:
-            yield await self._queue.get()
+    async def published(self) -> List[ClaimRead]:
+        marker = f"marker-{uuid4()}"
+        await self._client.publish(CLAIMS_CHANNEL, marker)
+        heard: List[ClaimRead] = []
+        deadline = asyncio.get_running_loop().time() + 3
+        while asyncio.get_running_loop().time() < deadline:
+            message = await self._pubsub.get_message(
+                ignore_subscribe_messages=True, timeout=1
+            )
+            if message is None:
+                continue
+            if message["data"] == marker:
+                return heard
+            heard.append(ClaimRead.model_validate_json(message["data"]))
+        raise AssertionError("the marker never came back from Redis")
+
+    async def clear(self) -> None:
+        await self.published()
+
+    async def close(self) -> None:
+        await self._pubsub.aclose()
+        await self._client.aclose()
 
 
 @pytest.fixture()
-def fake_events() -> FakeEventBus:
-    return FakeEventBus()
+async def events() -> AsyncIterator[Events]:
+    heard = Events()
+    await heard.listen()
+    yield heard
+    await heard.close()
 
 
-@pytest.fixture(autouse=True)
-def override_events(fake_events: FakeEventBus) -> None:
-    app.dependency_overrides[get_publisher] = lambda: fake_events
-    app.dependency_overrides[get_subscriber] = lambda: fake_events
+@pytest.fixture()
+async def publisher() -> AsyncIterator[RedisPublisher]:
+    """The real adapter, for code a test calls directly rather than over HTTP."""
+    real = RedisPublisher(create_client())
+    yield real
+    await real.aclose()
+
+
+@pytest.fixture()
+def live_server() -> Iterator[str]:
+    """canvas behind a real HTTP server, for a response that never finishes.
+
+    ASGITransport hands back a response only once the app has sent all of it,
+    and an SSE stream never has. uvicorn on its own thread streams it as a
+    browser would see it.
+    """
+    server = uvicorn.Server(
+        uvicorn.Config(
+            app,
+            host="127.0.0.1",
+            port=0,
+            log_level="warning",
+            timeout_graceful_shutdown=1,
+        )
+    )
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    while not server.started:
+        time.sleep(0.01)
+    port = server.servers[0].sockets[0].getsockname()[1]
+    yield f"http://127.0.0.1:{port}"
+    server.should_exit = True
+    thread.join(timeout=5)
 
 
 @pytest.fixture()
@@ -167,33 +211,3 @@ async def anonymous():
         LifespanManager(app),
     ):
         yield ac
-
-
-@pytest.fixture()
-async def racing_sessions(override_dependency):
-    """Undo the shared-session override, so two requests can genuinely contend.
-
-    Every other test runs inside one transaction that is rolled back, which is
-    fast and isolated but makes concurrency untestable: two requests sharing a
-    session are serialised by the session, and the unique index is never asked
-    anything. This hands each request its own connection -- real commits, real
-    lock waits -- and cleans up by deleting rows afterwards.
-
-    Depends on override_dependency purely for ordering: the autouse fixture has
-    to install the shared session before this replaces it.
-    """
-
-    async def independent_session():
-        async with SessionLocal() as session:
-            yield session
-
-    app.dependency_overrides[get_session] = independent_session
-    await _truncate_claims()  # `make contract` writes real rows to this database
-    yield
-    await _truncate_claims()
-
-
-async def _truncate_claims() -> None:
-    async with SessionLocal() as session:
-        await session.execute(delete(Claim))
-        await session.commit()

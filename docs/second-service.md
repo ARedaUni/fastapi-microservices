@@ -156,16 +156,18 @@ with one production implementation. Filing it under `core/` would have made
 "where's the interface, where's Redis" a question you answer by reading the
 file, not by reading the file tree.
 
-Two things this buys, both concrete: tests substitute an in-memory fake
-(`FakeEventBus` in `canvas/tests/conftest.py`) instead of standing up real
-Redis, and if stage 8 moves cross-service fan-out onto Streams or NATS, only
-`app/adapters/` changes — `claim_tile`, the stream endpoint, and the ports
-they depend on don't. `RedisPublisher` implementing both `Publisher` and
+What this buys: if stage 8 moves cross-service fan-out onto Streams or NATS,
+only `app/adapters/` changes — `claim_tile`, the stream endpoint, and the
+ports they depend on don't. `RedisPublisher` implementing both `Publisher` and
 `Subscriber` in one class was a deliberate choice over two separate adapter
 classes: one Redis connection, two capabilities over it, and nothing today
-needs them to vary independently. One real-Redis test still exists
-(`test_redis_publisher_delivers_to_a_real_subscriber`) precisely because the
-fakes can't catch a mistake in how the adapter actually talks to Redis.
+needs them to vary independently.
+
+Tests do not swap the port for a fake. Each pytest worker runs against its own
+real Redis (`canvas/tests/containers.py`), and a test reads back what a live
+tab would have heard through the `events` fixture in `canvas/tests/conftest.py`.
+An in-memory fake used to stand in here; it could not catch a mistake in how
+the adapter actually talks to Redis, which is the mistake worth catching.
 
 ### 4. One claim per cooldown
 

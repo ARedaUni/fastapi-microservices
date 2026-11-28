@@ -7,6 +7,22 @@ on:
     branches: ["main"]
 
 jobs:
+  # No cluster: canvas against its own Postgres and Redis containers on the
+  # runner's Docker, with users stood in for over HTTP. Seconds, not the
+  # minutes the stack below takes to come up, so it reports first.
+  integration:
+    name: Canvas integration
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout working branch
+        uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v6
+
+      - name: Integration
+        run: make integration
+
   tests:
     name: Lint & test
     runs-on: ubuntu-latest
