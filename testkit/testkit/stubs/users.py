@@ -1,14 +1,21 @@
-"""users, as far as canvas can tell: an HTTP server that publishes a key set.
+"""users, as far as another service can tell: an HTTP server publishing a key set.
 
-canvas fetches its signing keys over real HTTP from JWKS_URL, so the stand-in
-sits on the network, not inside canvas' code. Everything canvas does with the
-answer -- kid lookup, caching, signature, iss, aud, exp -- runs unpatched.
+The only stand-in for users. A consumer fetches signing keys over real HTTP, so
+this sits on the network, not inside the consumer's code, and everything the
+consumer does with the answer runs unpatched.
+
+users owns it: users' own suite asks this and the real users the same question
+and fails if the answers differ in shape (users/tests/test_stand_in.py). A
+consumer that needs users to behave differently changes this, and users' suite
+says whether users really does.
 """
 
 import json
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Dict, Optional
+
+from jwt.algorithms import RSAAlgorithm
 
 JWKS_PATH = "/.well-known/jwks.json"  # users' real route
 
@@ -19,6 +26,11 @@ class UsersStub:
         self.requests = 0  # trips to the key set; a test can assert one did not happen
         self.port = 0
         self._server: Optional[ThreadingHTTPServer] = None
+
+    def publish(self, public_key: Any, *, kid: str) -> None:
+        """Publish one RSA public key, shaped as users shapes its own."""
+        jwk = RSAAlgorithm.to_jwk(public_key, as_dict=True)
+        self.jwks = {"keys": [{**jwk, "kid": kid, "use": "sig", "alg": "RS256"}]}
 
     @property
     def jwks_url(self) -> str:

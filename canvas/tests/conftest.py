@@ -11,9 +11,9 @@ import uvicorn
 from asgi_lifespan import LifespanManager
 from cryptography.hazmat.primitives.asymmetric import rsa
 from httpx import ASGITransport, AsyncClient
-from jwt.algorithms import RSAAlgorithm
 from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncSession
+from testkit.stubs.users import users
 
 from app.adapters.redis_publisher import CLAIMS_CHANNEL, RedisPublisher, create_client
 from app.core import security
@@ -22,22 +22,11 @@ from app.core.database import SessionLocal
 from app.main import app
 from app.models.claims import Claim
 from app.schemas.claim import ClaimRead
-from tests.users_stub import users
 
 # A key users never signed anything with, standing in for the one it did.
 # canvas cannot tell the difference, which is the property being relied on.
 SIGNING_KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 KID = "test-signing-key"
-JWKS = {
-    "keys": [
-        {
-            **RSAAlgorithm.to_jwk(SIGNING_KEY.public_key(), as_dict=True),
-            "kid": KID,
-            "use": "sig",
-            "alg": "RS256",
-        }
-    ]
-}
 
 
 def mint(
@@ -75,7 +64,7 @@ def published_keys() -> None:
     The key-set cache and the absent-kid memory are both process-global, so one
     test's fetch or forgery would otherwise decide the next test's answer.
     """
-    users.jwks = JWKS
+    users.publish(SIGNING_KEY.public_key(), kid=KID)
     users.requests = 0
     if security.jwks_client.jwk_set_cache is not None:
         security.jwks_client.jwk_set_cache.jwk_set_with_timestamp = None

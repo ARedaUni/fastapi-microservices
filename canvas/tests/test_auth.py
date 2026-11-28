@@ -3,10 +3,10 @@ from datetime import timedelta
 
 from cryptography.hazmat.primitives.asymmetric import rsa
 from httpx import AsyncClient
+from testkit.stubs.users import users
 
 from app.core import security
 from tests.conftest import auth
-from tests.users_stub import users
 
 CLAIMS = "/api/v1/claims/"
 TILE = {"x0": 4, "y0": 7, "x1": 5, "y1": 8, "colour": "#ff0055"}

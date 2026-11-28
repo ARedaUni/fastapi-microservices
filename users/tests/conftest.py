@@ -1,32 +1,34 @@
-from typing import Dict
+from typing import Dict, Iterator
 
 import pytest
 from asgi_lifespan import LifespanManager
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
+from sqlalchemy import delete
 
-from app.api.deps import get_session
 from app.core.config import settings
-from app.core.database import engine
+from app.core.database import SessionLocal
 from app.main import app
-
-
-@pytest.fixture()
-async def connection():
-    async with engine.begin() as conn:
-        yield conn
-        await conn.rollback()
-
-
-@pytest.fixture()
-async def session(connection: AsyncConnection):
-    async with AsyncSession(connection, expire_on_commit=False) as _session:
-        yield _session
+from app.models.users import User
 
 
 @pytest.fixture(autouse=True)
-async def override_dependency(session: AsyncSession):
-    app.dependency_overrides[get_session] = lambda: session
+async def only_the_first_superuser() -> None:
+    """Each test meets the database the seed leaves: one superuser, no one else.
+
+    Every test reaches Postgres through the app's own sessions, so what a test
+    commits is really committed, and cleared here before the next one.
+    """
+    async with SessionLocal() as session:
+        await session.execute(
+            delete(User).where(User.email != settings.FIRST_USER_EMAIL)
+        )
+        await session.commit()
+
+
+@pytest.fixture(autouse=True)
+def no_leftover_overrides() -> Iterator[None]:
+    yield
+    app.dependency_overrides.clear()
 
 
 @pytest.fixture()

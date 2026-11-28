@@ -12,14 +12,21 @@ READY  = users-deployment canvas-deployment canvas-worker
 # into its pod on demand rather than synced. COPYFILE_DISABLE stops macOS tar
 # adding ._ AppleDouble files, which ruff then tries to parse.
 SHIP   = COPYFILE_DISABLE=1 tar c --no-xattrs load contract | kubectl exec -i deploy/users-deployment -- tar x -C /app
+# testkit, the shared integration harness, sits outside both build contexts too;
+# lint ships it so mypy can follow the tests' imports into it.
+KIT    = for pod in users canvas; do COPYFILE_DISABLE=1 tar c --no-xattrs testkit | kubectl exec -i deploy/$$pod-deployment -- tar x -C /app; done
+# One suite on the host against its own containers: Docker, not the cluster.
+SUITE  = uv run --no-project --python 3.13 --with-requirements requirements-dev.txt --with-editable ../testkit \
+		python -m pytest -n 8 -p no:randomly tests --cov app --cov-report=term-missing:skip-covered --cov-fail-under 90
 
 
 .PHONY: lint
 lint:  ## Linter code
 	@echo "🚨 Linting code..."
 	@$(SHIP)
-	@$(USERS) sh -c 'ruff check app tests load contract && ruff format --check app tests load contract && mypy app tests'
-	@$(CANVAS) sh -c 'ruff check app tests && ruff format --check app tests && mypy app tests'
+	@$(KIT)
+	@$(USERS) sh -c 'ruff check app tests load contract && ruff format --check app tests load contract && MYPYPATH=testkit mypy app tests'
+	@$(CANVAS) sh -c 'ruff check app tests testkit && ruff format --check app tests testkit && MYPYPATH=testkit mypy app tests'
 
 
 .PHONY: format
@@ -36,21 +43,20 @@ format:  ## Format code (in the pod, then copied back)
 .PHONY: tests
 tests:  ## Run tests
 	@echo "🍜 Running tests..."
-	@$(USERS) pytest -v tests --cov app --cov-report=term-missing:skip-covered --cov-fail-under 69
 	@node --test canvas-model.test.js
 
 
 .PHONY: integration
-integration:  ## Run canvas' integration tests on the host: needs Docker, not the cluster
-	@echo "🧪 Running canvas against its own Postgres and Redis..."
+integration:  ## Run users' and canvas' suites on the host: needs Docker, not the cluster
+	@echo "🧪 Running each service against its own containers..."
 	@# Once, up front: otherwise all 8 workers pull the same images at once on a
 	@# fresh CI runner. Only missing images are pulled; a pull of a present one
 	@# still asks the registry, which costs a laptop seconds per run.
 	@for image in postgres:12 redis:alpine; do \
 		docker image inspect $$image >/dev/null 2>&1 || docker pull -q $$image >/dev/null; \
 	done
-	@cd canvas && uv run --no-project --python 3.13 --with-requirements requirements-dev.txt \
-		python -m pytest -n 8 -p no:randomly tests --cov app --cov-report=term-missing:skip-covered --cov-fail-under 90
+	@cd users && $(SUITE)
+	@cd canvas && $(SUITE)
 
 
 .PHONY: e2e
@@ -62,7 +68,9 @@ e2e:  ## Run the browser journeys for canvas.html against the running stack
 contract:  ## Run the cross-service contract tests against the running stack
 	@echo "🤝 Checking the two services still agree..."
 	@$(SHIP)
-	@$(USERS) pytest -v contract
+	@# Without users' addopts: those load the per-worker container harness, and
+	@# this suite talks to the live services instead -- a pod has no Docker.
+	@$(USERS) pytest -o addopts= -v contract
 
 
 .PHONY: migrations
@@ -83,6 +91,9 @@ cluster:  ## Create the local minikube cluster, once
 up:  ## Start the stack on the current k8s context and wait for it; UI on :10350
 	@tilt up > .tilt.log 2>&1 &
 	@until tilt get session >/dev/null 2>&1; do sleep 1; done
+	@# The session is up before the Tiltfile has registered anything, and
+	@# `tilt wait` fails at once on a resource that does not exist yet.
+	@until tilt get uiresource $(READY) >/dev/null 2>&1; do sleep 1; done
 	@tilt wait --for=condition=Ready uiresource $(READY) --timeout=600s
 
 

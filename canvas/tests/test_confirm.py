@@ -1,11 +1,12 @@
 """Stage 3: confirming a hold keeps the tile; a lapsed hold can't be kept."""
 
 import asyncio
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Tuple
 
 from httpx import AsyncClient, Response
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.adapters.redis_publisher import RedisPublisher
@@ -103,6 +104,23 @@ async def test_confirming_needs_a_token(anonymous: AsyncClient):
     assert (await anonymous.post(confirm(1))).status_code == 401
 
 
+async def queued_on_a_lock(observer: AsyncSession, pid: int) -> None:
+    """Return once Postgres reports backend `pid` waiting on a lock.
+
+    pg_stat_activity is a snapshot per transaction, so each look ends its own.
+    """
+    deadline = time.monotonic() + 5
+    while True:
+        waiting = await observer.scalar(
+            text("SELECT wait_event_type FROM pg_stat_activity WHERE pid = :pid"),
+            {"pid": pid},
+        )
+        await observer.commit()
+        if waiting == "Lock":
+            return
+        assert time.monotonic() < deadline, f"backend {pid} never queued"
+
+
 async def race(
     client: AsyncClient, publisher: RedisPublisher, sweep_first: bool
 ) -> Tuple[Response, str]:
@@ -110,16 +128,19 @@ async def race(
 
     Each believes it may act: the confirm's transaction began just before the
     deadline and the sweep's just after (Postgres's now() is fixed when a
-    transaction begins). A third session locks the row so both queue behind it,
-    and Postgres hands them the row in the order they arrived.
+    transaction begins). A third session locks the row; each contender starts
+    only once Postgres shows the one before it queued, and Postgres hands them
+    the row in the order they arrived.
     """
     async with (
         SessionLocal() as locker,
         SessionLocal() as confirming,
         SessionLocal() as sweeping,
+        SessionLocal() as observer,
     ):
         before_deadline = await confirming.scalar(select(func.now()))
         assert before_deadline is not None
+        deadline = before_deadline + timedelta(milliseconds=1)
         claim = Claim(
             x0=4,
             y0=7,
@@ -128,28 +149,40 @@ async def race(
             owner="1",
             colour="#ff0055",
             status=HELD,
-            expires_at=before_deadline + timedelta(milliseconds=1),
+            expires_at=deadline,
         )
         locker.add(claim)
         await locker.commit()
-        await asyncio.sleep(0.01)
-        await sweeping.scalar(select(func.now()))  # past the deadline now
+        # now() is fixed when a transaction begins: restart the sweep's until
+        # it begins after the deadline.
+        swept_at = deadline
+        while swept_at <= deadline:
+            await sweeping.rollback()
+            swept_at = await sweeping.scalar(select(func.now())) or deadline
 
         await locker.scalar(select(Claim).where(Claim.id == claim.id).with_for_update())
         app.dependency_overrides[get_session] = lambda: confirming
 
         async def do_confirm() -> Response:
-            await asyncio.sleep(0.05 if sweep_first else 0)
             return await client.post(confirm(claim.id))
 
         async def do_sweep() -> None:
-            await asyncio.sleep(0 if sweep_first else 0.05)
             await release_expired(sweeping, publisher)
 
-        pending = asyncio.gather(do_confirm(), do_sweep())
-        await asyncio.sleep(0.1)  # both are now queued on the locked row
+        confirm_pid = await confirming.scalar(select(func.pg_backend_pid()))
+        sweep_pid = await sweeping.scalar(select(func.pg_backend_pid()))
+        assert confirm_pid is not None and sweep_pid is not None
+        order = [(do_sweep, sweep_pid), (do_confirm, confirm_pid)]
+        if not sweep_first:
+            order.reverse()
+
+        contenders = []
+        for contend, pid in order:
+            contenders.append(asyncio.create_task(contend()))
+            await queued_on_a_lock(observer, pid)
         await locker.commit()
-        res, _ = await pending
+        results = await asyncio.gather(*contenders)
+        res = next(r for r in results if isinstance(r, Response))
 
         status = await locker.scalar(select(Claim.status).where(Claim.id == claim.id))
         assert status is not None

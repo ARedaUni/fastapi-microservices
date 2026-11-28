@@ -7,11 +7,12 @@ on:
     branches: ["main"]
 
 jobs:
-  # No cluster: canvas against its own Postgres and Redis containers on the
-  # runner's Docker, with users stood in for over HTTP. Seconds, not the
-  # minutes the stack below takes to come up, so it reports first.
+  # No cluster: each service against its own containers on the runner's
+  # Docker, with the services it calls stood in for over HTTP by stand-ins
+  # their providers check (testkit/). Seconds, not the minutes the stack below
+  # takes to come up, so it reports first.
   integration:
-    name: Canvas integration
+    name: Integration
     runs-on: ubuntu-latest
     steps:
       - name: Checkout working branch

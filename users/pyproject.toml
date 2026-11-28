@@ -10,11 +10,17 @@ ignore = ["E203", "E501"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["app"]
+# Shipped next to app/ in the pod for lint, where ruff would otherwise take it
+# for this service's own code; it is a library the tests import.
+known-third-party = ["testkit"]
 
 [tool.ruff.lint.per-file-ignores]
 "__init__.py" = ["F401"]
 
 [tool.pytest.ini_options]
+# tests/containers.py starts this worker's Postgres before conftest.py imports
+# `app`, so it has to load as a plugin, not as a fixture.
+addopts = "-p tests.containers"
 # One loop for the whole session: the engine is a module-level global, so its
 # pooled asyncpg connections must not outlive the loop that opened them.
 asyncio_mode = "auto"

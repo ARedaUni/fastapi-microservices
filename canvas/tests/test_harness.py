@@ -11,9 +11,9 @@ from pathlib import Path
 from alembic.config import Config
 from alembic.script import ScriptDirectory
 from sqlalchemy import text
+from testkit import containers
 
 from app.core.database import SessionLocal
-from tests import containers
 
 CANVAS = Path(__file__).resolve().parent.parent
 

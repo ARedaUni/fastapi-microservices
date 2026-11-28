@@ -1,0 +1,17 @@
+# The shared integration harness: each service's tests/containers.py declares
+# what it needs and this does the rest. Installed by path (`-e ../testkit`) from
+# each service's requirements-dev.txt; the services pin its dependencies.
+[project]
+name = "testkit"
+version = "0.0.0"
+requires-python = ">=3.13"
+
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["testkit*"]
+
+[tool.setuptools.package-data]
+testkit = ["py.typed"]

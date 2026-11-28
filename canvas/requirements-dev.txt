@@ -7,9 +7,10 @@ ruff==0.16.5
 mypy==2.3.1
 httpx==0.28.1
 asgi-lifespan==2.1.0
-# Integration suite (spec-1): each pytest worker gets its own Postgres and
-# Redis containers, started by tests/containers.py. Runs on the host, not in
-# the pod -- a pod has no Docker.
+# Integration suite: each pytest worker gets its own Postgres and Redis
+# containers, through the shared harness in ../testkit. `make integration` adds
+# testkit itself: it sits outside this image's build context. Runs on the host,
+# not in the pod -- a pod has no Docker.
 testcontainers==4.15.0
 pytest-xdist==3.8.0
 pytest-randomly==5.1.0
