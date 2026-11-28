@@ -171,7 +171,8 @@ app against the wrong schema.
 | `make cluster` | Create the minikube cluster, once |
 | `make up` | Deploy the stack with Tilt, waiting until it is ready |
 | `make down` | Stop Tilt and delete what it deployed |
-| `make tests` | pytest inside each service's pod, with the coverage gate |
+| `make integration` | Each service's pytest suite on the host, against its own Postgres/Redis containers (Docker only, no cluster), with the coverage gate |
+| `make tests` | The canvas page's model tests (`node --test`) |
 | `make contract` | Cross-service tests: the two services still agree about a token |
 | `make lint` | `ruff check`, `ruff format --check`, `mypy` |
 | `make format` | Fix what `ruff` can fix |
@@ -182,9 +183,16 @@ app against the wrong schema.
 | `make load-headless` | Load-test and print percentiles, then exit |
 | `make help` | This table, from the Makefile itself |
 
-CI runs `make up`, `make lint`, `make tests` and `make contract` — the same four
-commands, on the same stack. A green pipeline and a working laptop mean the same
-thing.
+CI runs `make integration` first, in its own job with no cluster: it is the
+check `main` requires. Then `make up`, `make lint`, `make tests`, `make contract`
+and the browser journeys run against the same stack a laptop runs.
+
+Each service's suite runs everything for real except the other services, which
+are stood in for over HTTP by `testkit/stubs/`. A stand-in is checked by the
+service it stands in for (`users/tests/test_stand_in.py`), so a consumer's green
+can't outlive a change to its provider. `testkit/` is also where the per-worker
+container harness lives; a service joins by declaring its stores in its own
+`tests/containers.py`.
 
 ### Load testing
 

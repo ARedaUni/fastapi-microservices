@@ -15,3 +15,4 @@ playwright-report/
 # Tilt log, written by `make up`
 .tilt.log
 .coverage
+*.egg-info/
