@@ -21,7 +21,7 @@ def pytest_load_initial_conftests(early_config: pytest.Config) -> None:
         stores=["postgres", "redis"],
         env={
             "PROJECT_NAME": "canvas-integration",
-            "JWT_ISSUER": "http://users.test",
+            "JWT_ISSUER": users.issuer,
             "JWKS_URL": users.jwks_url,
         },
     )
