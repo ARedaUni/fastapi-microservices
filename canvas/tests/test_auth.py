@@ -1,14 +1,12 @@
 import time
 from datetime import timedelta
-from typing import List
 
-import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 from httpx import AsyncClient
-from jwt.exceptions import PyJWKClientConnectionError
 
 from app.core import security
-from tests.conftest import JWKS, auth
+from tests.conftest import auth
+from tests.users_stub import users
 
 CLAIMS = "/api/v1/claims/"
 TILE = {"x0": 4, "y0": 7, "x1": 5, "y1": 8, "colour": "#ff0055"}
@@ -24,6 +22,11 @@ async def test_a_claim_with_a_malformed_token_is_unauthorized(client: AsyncClien
     )
 
     assert res.status_code == 401
+
+
+async def test_canvas_fetches_the_signing_key_from_users_over_http(client: AsyncClient):
+    assert (await client.post(CLAIMS, json=TILE)).status_code == 201
+    assert users.requests == 1
 
 
 async def test_a_token_signed_by_an_unpublished_key_is_unauthorized(
@@ -46,7 +49,7 @@ async def test_a_token_with_an_unknown_key_id_is_unauthorized(client: AsyncClien
 
 
 async def test_a_repeated_unknown_key_id_costs_one_fetch(
-    client: AsyncClient, jwks_fetches: List[int]
+    client: AsyncClient,
 ):
     """An unknown `kid` forces PyJWKClient to refetch the whole key set, and the
     `kid` is read from the unverified header -- so without a negative cache any
@@ -55,14 +58,14 @@ async def test_a_repeated_unknown_key_id_costs_one_fetch(
     assert (
         await client.post(CLAIMS, json=TILE, headers=auth(kid="unheard-of"))
     ).status_code == 401
-    after_first = len(jwks_fetches)
+    after_first = users.requests
 
     for _ in range(3):
         assert (
             await client.post(CLAIMS, json=TILE, headers=auth(kid="unheard-of"))
         ).status_code == 401
 
-    assert len(jwks_fetches) == after_first, "a kid already proven absent was refetched"
+    assert users.requests == after_first, "a kid already proven absent was refetched"
 
 
 async def test_a_token_minted_only_for_users_is_unauthorized(client: AsyncClient):
@@ -112,27 +115,20 @@ async def test_listing_the_canvas_needs_no_token(anonymous: AsyncClient):
     assert (await anonymous.get(CLAIMS)).status_code == 200
 
 
-async def test_an_unreachable_issuer_is_503_and_is_not_remembered(
-    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
-):
+async def test_an_unreachable_issuer_is_503_and_is_not_remembered(client: AsyncClient):
     """503, not 401: we cannot say whether the token is good, and 401 would send
     the caller to log in again -- which also fails.
 
     The second half is the sharper one. An outage must not be recorded as "this
     kid does not exist", or a blip becomes a minute of confident 401s for keys
-    that were fine all along. monkeypatch here, unlike the counting seam in
-    conftest, because this test needs the fetch to *fail*.
+    that were fine all along.
     """
-
-    def unreachable() -> None:
-        raise PyJWKClientConnectionError("users is down")
-
-    monkeypatch.setattr(security.jwks_client, "fetch_data", unreachable)
-
-    assert (await client.post(CLAIMS, json=TILE)).status_code == 503
-    assert security._unknown_kids == {}, "an outage was remembered as a bad kid"
-
-    monkeypatch.setattr(security.jwks_client, "fetch_data", lambda: JWKS)
+    users.stop()
+    try:
+        assert (await client.post(CLAIMS, json=TILE)).status_code == 503
+        assert security._unknown_kids == {}, "an outage was remembered as a bad kid"
+    finally:
+        users.start()
 
     assert (await client.post(CLAIMS, json=TILE)).status_code == 201
 

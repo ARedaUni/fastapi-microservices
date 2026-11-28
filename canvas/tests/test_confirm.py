@@ -8,12 +8,13 @@ from httpx import AsyncClient, Response
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.adapters.redis_publisher import RedisPublisher
 from app.api.deps import get_session
 from app.core.database import SessionLocal
 from app.main import app
 from app.models.claims import HELD, Claim
 from app.worker import release_expired
-from tests.conftest import FakeEventBus, auth
+from tests.conftest import Events, auth
 
 CLAIMS = "/api/v1/claims/"
 
@@ -30,32 +31,28 @@ def confirm(claim_id: int) -> str:
     return f"{CLAIMS}{claim_id}/confirm"
 
 
-async def test_the_owner_confirms_their_hold(
-    client: AsyncClient, fake_events: FakeEventBus
-):
+async def test_the_owner_confirms_their_hold(client: AsyncClient, events: Events):
     claim_id = await hold_a_tile(client)
-    fake_events.published.clear()
+    await events.clear()
 
     res = await client.post(confirm(claim_id))
 
     assert res.status_code == 200, res.json()
     assert res.json()["status"] == "confirmed"
-    assert [e.status for e in fake_events.published] == ["confirmed"]
+    assert [e.status for e in await events.published()] == ["confirmed"]
 
 
-async def test_confirming_twice_is_a_safe_retry(
-    client: AsyncClient, fake_events: FakeEventBus
-):
+async def test_confirming_twice_is_a_safe_retry(client: AsyncClient, events: Events):
     """A confirm whose response was lost gets retried; the retry must not fail."""
     claim_id = await hold_a_tile(client)
     await client.post(confirm(claim_id))
-    fake_events.published.clear()
+    await events.clear()
 
     res = await client.post(confirm(claim_id))
 
     assert res.status_code == 200
     assert res.json()["status"] == "confirmed"
-    assert fake_events.published == []
+    assert await events.published() == []
 
 
 async def test_someone_elses_hold_cannot_be_confirmed(client: AsyncClient):
@@ -68,7 +65,7 @@ async def test_someone_elses_hold_cannot_be_confirmed(client: AsyncClient):
 
 
 async def test_a_lapsed_hold_cannot_be_confirmed(
-    client: AsyncClient, session: AsyncSession, fake_events: FakeEventBus
+    client: AsyncClient, session: AsyncSession, events: Events
 ):
     """The deadline decides, not whether the sweep has got round to it yet."""
     claim_id = await hold_a_tile(client)
@@ -76,12 +73,12 @@ async def test_a_lapsed_hold_cannot_be_confirmed(
     assert claim is not None
     claim.expires_at = datetime(2020, 1, 1, tzinfo=timezone.utc)
     await session.commit()
-    fake_events.published.clear()
+    await events.clear()
 
     res = await client.post(confirm(claim_id))
 
     assert res.status_code == 409
-    assert fake_events.published == []
+    assert await events.published() == []
 
 
 async def test_a_released_hold_cannot_be_confirmed(
@@ -107,7 +104,7 @@ async def test_confirming_needs_a_token(anonymous: AsyncClient):
 
 
 async def race(
-    client: AsyncClient, fake_events: FakeEventBus, sweep_first: bool
+    client: AsyncClient, publisher: RedisPublisher, sweep_first: bool
 ) -> Tuple[Response, str]:
     """Confirm and sweep the same hold at its deadline, in a chosen order.
 
@@ -147,7 +144,7 @@ async def race(
 
         async def do_sweep() -> None:
             await asyncio.sleep(0 if sweep_first else 0.05)
-            await release_expired(sweeping, fake_events)
+            await release_expired(sweeping, publisher)
 
         pending = asyncio.gather(do_confirm(), do_sweep())
         await asyncio.sleep(0.1)  # both are now queued on the locked row
@@ -160,20 +157,20 @@ async def race(
 
 
 async def test_a_sweep_that_gets_the_row_first_wins(
-    client: AsyncClient, racing_sessions: None, fake_events: FakeEventBus
+    client: AsyncClient, events: Events, publisher: RedisPublisher
 ):
-    res, status = await race(client, fake_events, sweep_first=True)
+    res, status = await race(client, publisher, sweep_first=True)
 
     assert res.status_code == 409
     assert status == "released"
-    assert [e.status for e in fake_events.published] == ["released"]
+    assert [e.status for e in await events.published()] == ["released"]
 
 
 async def test_a_confirm_that_gets_the_row_first_wins(
-    client: AsyncClient, racing_sessions: None, fake_events: FakeEventBus
+    client: AsyncClient, events: Events, publisher: RedisPublisher
 ):
-    res, status = await race(client, fake_events, sweep_first=False)
+    res, status = await race(client, publisher, sweep_first=False)
 
     assert res.status_code == 200
     assert status == "confirmed"
-    assert [e.status for e in fake_events.published] == ["confirmed"]
+    assert [e.status for e in await events.published()] == ["confirmed"]

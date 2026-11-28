@@ -1,50 +1,67 @@
 import asyncio
-import json
 from datetime import datetime, timezone
-from typing import AsyncIterator, List
+from typing import AsyncIterator
 
+import httpx
 import pytest
 import redis.asyncio as redis
-from httpx import AsyncClient
 
 from app.adapters.redis_publisher import RedisPublisher, create_client
-from app.api.deps import get_subscriber
-from app.main import app
 from app.schemas.claim import ClaimRead
 
 STREAM = "/api/v1/claims/stream"
 
 
-class _FiniteSubscriber:
-    """A subscriber that ends, standing in for a client that disconnects.
-
-    A real subscribe() never returns on its own; framing the SSE output is
-    tested here without needing a disconnect to prove it.
-    """
-
-    def __init__(self, payloads: List[str]) -> None:
-        self._payloads = payloads
-
-    async def subscribe(self) -> AsyncIterator[str]:
-        for payload in self._payloads:
-            yield payload
-
-
-async def test_stream_relays_events_as_sse_frames(anonymous: AsyncClient):
-    payloads = [json.dumps({"x": 1, "y": 2}), json.dumps({"x": 3, "y": 4})]
-    app.dependency_overrides[get_subscriber] = lambda: _FiniteSubscriber(payloads)
-
-    res = await anonymous.get(STREAM)
-
-    assert res.headers["content-type"].startswith("text/event-stream")
-    assert res.text == "".join(f"data: {p}\n\n" for p in payloads)
+def an_event() -> ClaimRead:
+    return ClaimRead(
+        id=1,
+        x0=1,
+        y0=1,
+        x1=2,
+        y1=2,
+        owner="ada",
+        colour="#ff0000",
+        status="held",
+        expires_at=datetime.now(timezone.utc),
+    )
 
 
-async def test_the_stream_needs_no_token(anonymous: AsyncClient):
+async def publish_until_cancelled(publisher: RedisPublisher, event: ClaimRead) -> None:
+    # The stream subscribes only after its headers are sent, a real round trip
+    # to Redis, so the first publish can race ahead of it. Retry, don't guess.
+    while True:
+        await publisher.publish_claim_event(event)
+        await asyncio.sleep(0.05)
+
+
+async def test_the_stream_relays_a_redis_event_as_one_sse_frame(
+    live_server: str, publisher: RedisPublisher
+):
+    event = an_event()
+    async with (
+        httpx.AsyncClient(base_url=live_server) as http,
+        http.stream("GET", STREAM) as res,
+    ):
+        assert res.headers["content-type"].startswith("text/event-stream")
+        lines = res.aiter_lines()
+        publishing = asyncio.create_task(publish_until_cancelled(publisher, event))
+        try:
+            data = await asyncio.wait_for(anext(lines), timeout=3)
+            end_of_frame = await asyncio.wait_for(anext(lines), timeout=3)
+        finally:
+            publishing.cancel()
+
+    assert data == f"data: {event.model_dump_json()}"
+    assert end_of_frame == ""
+
+
+async def test_the_stream_needs_no_token(live_server: str):
     """Same rule as list_claims: the canvas is the public artefact."""
-    app.dependency_overrides[get_subscriber] = lambda: _FiniteSubscriber([])
-
-    assert (await anonymous.get(STREAM)).status_code == 200
+    async with (
+        httpx.AsyncClient(base_url=live_server) as http,
+        http.stream("GET", STREAM) as res,
+    ):
+        assert res.status_code == 200
 
 
 @pytest.fixture()
@@ -57,11 +74,7 @@ async def redis_client() -> AsyncIterator["redis.Redis"]:
 async def test_redis_publisher_delivers_to_a_real_subscriber(
     redis_client: "redis.Redis",
 ):
-    """The one seam that's real, not faked -- proves the adapter itself, not
-    just that claim_tile calls the port it was handed. Every other test in
-    this service substitutes FakeEventBus; this is the one that would catch a
-    mistake in how RedisPublisher actually talks to Redis.
-    """
+    """The adapter on its own: what goes in at publish comes out at subscribe."""
     publisher = RedisPublisher(redis_client, channel="canvas-test:claims")
     event = ClaimRead(
         id=1,

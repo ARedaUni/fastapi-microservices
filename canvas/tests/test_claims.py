@@ -7,7 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.claims import HELD, Claim
-from tests.conftest import FakeEventBus, auth
+from tests.conftest import Events, auth
 
 CLAIMS = "/api/v1/claims/"
 
@@ -32,29 +32,28 @@ async def test_claiming_a_free_tile_holds_it(client: AsyncClient):
 
 
 async def test_claiming_a_tile_publishes_a_claim_event(
-    client: AsyncClient, fake_events: FakeEventBus
+    client: AsyncClient, events: Events
 ):
     """Stage 2: everyone else has to see this happen without asking."""
     res = await client.post(CLAIMS, json=a_claim())
 
     assert res.status_code == 201
-    assert len(fake_events.published) == 1
-    event = fake_events.published[0]
+    published = await events.published()
+    assert len(published) == 1
+    event = published[0]
     assert (event.x0, event.y0, event.x1, event.y1) == (4, 7, 5, 8)
     assert event.status == HELD
 
 
-async def test_a_rejected_claim_publishes_no_event(
-    client: AsyncClient, fake_events: FakeEventBus
-):
+async def test_a_rejected_claim_publishes_no_event(client: AsyncClient, events: Events):
     """The loser of a race changed nothing, so nobody should hear about it."""
     await client.post(CLAIMS, json=a_claim())
-    fake_events.published.clear()
+    await events.clear()
 
     res = await client.post(CLAIMS, json=a_claim(colour="#00ff00"))
 
     assert res.status_code == 409
-    assert fake_events.published == []
+    assert await events.published() == []
 
 
 async def test_claiming_a_taken_tile_is_rejected(client: AsyncClient):
@@ -93,9 +92,7 @@ async def test_a_released_claim_frees_its_tile(
     assert res.status_code == 201
 
 
-async def test_two_concurrent_claims_for_one_tile_leave_one_winner(
-    client: AsyncClient, racing_sessions: None
-):
+async def test_two_concurrent_claims_for_one_tile_leave_one_winner(client: AsyncClient):
     """The reason this service exists.
 
     Two requests, one tile, separate connections. Postgres decides inside the
@@ -212,9 +209,7 @@ async def test_an_empty_or_inside_out_block_is_rejected(client: AsyncClient):
         assert res.status_code == 422, bad
 
 
-async def test_two_concurrent_overlapping_blocks_leave_one_winner(
-    client: AsyncClient, racing_sessions: None
-):
+async def test_two_concurrent_overlapping_blocks_leave_one_winner(client: AsyncClient):
     """Alice and Bob from the deadlock lesson: one row each, so nothing to order."""
     alice, bob = await asyncio.gather(
         client.post(

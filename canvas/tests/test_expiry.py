@@ -10,13 +10,14 @@ from datetime import datetime, timezone
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.adapters.redis_publisher import RedisPublisher
 from app.core.database import SessionLocal
 from app.models.claims import HELD, Claim
 from app.worker import release_expired, release_expired_claims
-from tests.conftest import FakeEventBus
+from tests.conftest import Events
 
 
-async def test_arq_can_run_the_job(racing_sessions: None):
+async def test_arq_can_run_the_job(publisher: RedisPublisher):
     """arq calls every job as job(ctx), with real commits on its own session."""
     async with SessionLocal() as s:
         s.add(
@@ -33,7 +34,7 @@ async def test_arq_can_run_the_job(racing_sessions: None):
         )
         await s.commit()
 
-    await release_expired_claims({"publisher": FakeEventBus()})
+    await release_expired_claims({"publisher": publisher})
 
     async with SessionLocal() as s:
         status = await s.scalar(
@@ -42,7 +43,9 @@ async def test_arq_can_run_the_job(racing_sessions: None):
     assert status == "released"
 
 
-async def test_an_expired_claim_is_released(session: AsyncSession):
+async def test_an_expired_claim_is_released(
+    session: AsyncSession, publisher: RedisPublisher
+):
     """A held claim whose hold window passed is released."""
     claim = Claim(
         x0=4,
@@ -57,13 +60,15 @@ async def test_an_expired_claim_is_released(session: AsyncSession):
     session.add(claim)
     await session.commit()
 
-    await release_expired(session, FakeEventBus())
+    await release_expired(session, publisher)
 
     await session.refresh(claim)
     assert claim.status == "released"
 
 
-async def test_an_unexpired_claim_is_left_alone(session: AsyncSession):
+async def test_an_unexpired_claim_is_left_alone(
+    session: AsyncSession, publisher: RedisPublisher
+):
     """Claims with time remaining stay held."""
     claim = Claim(
         x0=5,
@@ -78,13 +83,15 @@ async def test_an_unexpired_claim_is_left_alone(session: AsyncSession):
     session.add(claim)
     await session.commit()
 
-    await release_expired(session, FakeEventBus())
+    await release_expired(session, publisher)
 
     await session.refresh(claim)
     assert claim.status == HELD
 
 
-async def test_confirmed_claims_are_not_touched(session: AsyncSession):
+async def test_confirmed_claims_are_not_touched(
+    session: AsyncSession, publisher: RedisPublisher
+):
     """Confirmed claims stay confirmed even if their expiry passed.
 
     The WHERE clause guards both status and expiry -- a claim must be held
@@ -103,13 +110,15 @@ async def test_confirmed_claims_are_not_touched(session: AsyncSession):
     session.add(claim)
     await session.commit()
 
-    await release_expired(session, FakeEventBus())
+    await release_expired(session, publisher)
 
     await session.refresh(claim)
     assert claim.status == "confirmed"
 
 
-async def test_multiple_expired_claims_are_released(session: AsyncSession):
+async def test_multiple_expired_claims_are_released(
+    session: AsyncSession, publisher: RedisPublisher
+):
     """Batch update: all expired held claims are released in one query."""
     claims = [
         Claim(
@@ -127,7 +136,7 @@ async def test_multiple_expired_claims_are_released(session: AsyncSession):
     session.add_all(claims)
     await session.commit()
 
-    await release_expired(session, FakeEventBus())
+    await release_expired(session, publisher)
 
     for claim in claims:
         await session.refresh(claim)
@@ -135,7 +144,7 @@ async def test_multiple_expired_claims_are_released(session: AsyncSession):
 
 
 async def test_each_released_tile_is_published(
-    session: AsyncSession, fake_events: FakeEventBus
+    session: AsyncSession, events: Events, publisher: RedisPublisher
 ):
     """Open tabs clear a tile only if they hear it was released."""
     session.add_all(
@@ -164,8 +173,8 @@ async def test_each_released_tile_is_published(
     )
     await session.commit()
 
-    await release_expired(session, fake_events)
+    await release_expired(session, publisher)
 
-    assert [(e.x0, e.y0, e.status) for e in fake_events.published] == [
+    assert [(e.x0, e.y0, e.status) for e in await events.published()] == [
         (4, 7, "released")
     ]
