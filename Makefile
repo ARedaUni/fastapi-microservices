@@ -37,8 +37,14 @@ format:  ## Format code (in the pod, then copied back)
 tests:  ## Run tests
 	@echo "🍜 Running tests..."
 	@$(USERS) pytest -v tests --cov app --cov-report=term-missing:skip-covered --cov-fail-under 69
-	@$(CANVAS) pytest -v tests --cov app --cov-report=term-missing:skip-covered --cov-fail-under 90
 	@node --test canvas-model.test.js
+
+
+.PHONY: integration
+integration:  ## Run canvas' integration tests on the host: needs Docker, not the cluster
+	@echo "🧪 Running canvas against its own Postgres and Redis..."
+	@cd canvas && uv run --no-project --python 3.13 --with-requirements requirements-dev.txt \
+		python -m pytest -n 8 -p no:randomly tests --cov app --cov-report=term-missing:skip-covered --cov-fail-under 90
 
 
 .PHONY: e2e

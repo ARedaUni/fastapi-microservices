@@ -15,6 +15,9 @@ known-first-party = ["app"]
 "__init__.py" = ["F401"]
 
 [tool.pytest.ini_options]
+# tests/containers.py starts this worker's Postgres and Redis before conftest.py
+# imports `app`, so it has to load as a plugin, not as a fixture.
+addopts = "-p tests.containers"
 # One loop for the whole session: the engine is a module-level global, so its
 # pooled asyncpg connections must not outlive the loop that opened them.
 asyncio_mode = "auto"
