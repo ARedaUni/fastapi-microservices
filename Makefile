@@ -47,7 +47,7 @@ tests:  ## Run tests
 
 
 .PHONY: integration
-integration:  ## Run users' and canvas' suites on the host: needs Docker, not the cluster
+integration:  ## Run each service's suite on the host (`svc=canvas` for one): needs Docker, not the cluster
 	@echo "🧪 Running each service against its own containers..."
 	@# Once, up front: otherwise all 8 workers pull the same images at once on a
 	@# fresh CI runner. Only missing images are pulled; a pull of a present one
@@ -55,8 +55,8 @@ integration:  ## Run users' and canvas' suites on the host: needs Docker, not th
 	@for image in postgres:12 redis:alpine; do \
 		docker image inspect $$image >/dev/null 2>&1 || docker pull -q $$image >/dev/null; \
 	done
-	@cd users && $(SUITE)
-	@cd canvas && $(SUITE)
+	@# `svc=canvas` runs one suite: an agent working on one service waits for no other.
+	@for s in $(or $(svc),users canvas); do (cd $$s && $(SUITE)) || exit 1; done
 
 
 .PHONY: e2e
