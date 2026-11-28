@@ -68,7 +68,9 @@ e2e:  ## Run the browser journeys for canvas.html against the running stack
 contract:  ## Run the cross-service contract tests against the running stack
 	@echo "🤝 Checking the two services still agree..."
 	@$(SHIP)
-	@$(USERS) pytest -v contract
+	@# Without users' addopts: those load the per-worker container harness, and
+	@# this suite talks to the live services instead -- a pod has no Docker.
+	@$(USERS) pytest -o addopts= -v contract
 
 
 .PHONY: migrations
