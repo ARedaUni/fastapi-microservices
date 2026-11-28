@@ -89,6 +89,9 @@ cluster:  ## Create the local minikube cluster, once
 up:  ## Start the stack on the current k8s context and wait for it; UI on :10350
 	@tilt up > .tilt.log 2>&1 &
 	@until tilt get session >/dev/null 2>&1; do sleep 1; done
+	@# The session is up before the Tiltfile has registered anything, and
+	@# `tilt wait` fails at once on a resource that does not exist yet.
+	@until tilt get uiresource $(READY) >/dev/null 2>&1; do sleep 1; done
 	@tilt wait --for=condition=Ready uiresource $(READY) --timeout=600s
 
 
