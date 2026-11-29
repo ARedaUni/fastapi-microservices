@@ -194,6 +194,29 @@ can't outlive a change to its provider. `testkit/` is also where the per-worker
 container harness lives; a service joins by declaring its stores in its own
 `tests/containers.py`.
 
+`make integration` first runs `testkit/tests/test_rules.py`, the rules every
+service is held to. Any top-level directory with a `pyproject.toml` and an
+`app/` counts as a service, so a new one is checked from the moment it exists.
+The rules are: stores come from testkit; there are no hand-made HTTP fakes,
+`monkeypatch.setattr` or mocks in a service's tests; a stand-in is checked by
+its provider; and nothing waits with a fixed sleep outside a loop.
+
+#### Adding a service
+
+1. **Declare its stores.** Write `<svc>/tests/containers.py`, which calls
+   `testkit.containers.start(...)` from `pytest_load_initial_conftests`. Copy
+   `users/tests/containers.py` as a template. Set `addopts = "-p tests.containers"`
+   in its `pyproject.toml`.
+2. **Use a stand-in for each service it calls.** The stand-in for a provider
+   lives in `testkit/stubs/<provider>.py`, named after the provider's directory.
+   If the provider isn't built yet, write the stand-in as your best guess at it.
+3. **When it is a provider, check its stand-in.** Write
+   `<svc>/tests/test_stand_in.py`, which asks the real service and
+   `testkit.stubs.<svc>` the same questions. Once `<svc>/` exists, the rules
+   fail until this file does.
+4. **Run it.** `make integration svc=<svc>`. A bare `make integration`, which
+   is what CI runs, finds `<svc>` by itself.
+
 ### Load testing
 
 `load/locustfile.py` holds two user classes, and you pick one per run:
