@@ -37,20 +37,3 @@ async def test_the_schema_is_the_migrated_one():
     async with SessionLocal() as s:
         version = await s.scalar(text("SELECT version_num FROM alembic_version"))
     assert version == head
-
-
-def test_no_test_replaces_a_collaborator():
-    """Postgres runs for real, and every test reaches it through the app's own
-    sessions; a fake has to be argued in here.
-    """
-    replaced = []
-    for path in sorted(Path(__file__).parent.glob("*.py")):
-        if path.name == Path(__file__).name:
-            continue
-        for number, line in enumerate(path.read_text().splitlines(), start=1):
-            if (
-                "monkeypatch" + ".setattr(" in line
-                or "dependency_overrides" + "[" in line
-            ):
-                replaced.append(f"{path.name}:{number}: {line.strip()}")
-    assert replaced == []

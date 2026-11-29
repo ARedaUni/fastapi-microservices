@@ -52,23 +52,3 @@ def test_spec_1_adds_no_migration():
     """There is one canvas by design, so the schema is not reshaped to suit tests."""
     heads = ScriptDirectory.from_config(Config(str(CANVAS / "alembic.ini"))).get_heads()
     assert heads == ["5e2a9c1f7b30"]
-
-
-def test_no_test_replaces_a_collaborator():
-    """Postgres, Redis and users run for real; a fake has to be argued in here.
-
-    The one override allowed is the race test's get_session: it still hands the
-    API a real session, only one whose transaction began earlier.
-    """
-    replaced = []
-    for path in sorted(Path(__file__).parent.glob("*.py")):
-        if path.name == Path(__file__).name:
-            continue
-        for number, line in enumerate(path.read_text().splitlines(), start=1):
-            patched = "monkeypatch" + ".setattr(" in line
-            overridden = (
-                "dependency_overrides" + "[" in line and "get_session" not in line
-            )
-            if patched or overridden:
-                replaced.append(f"{path.name}:{number}: {line.strip()}")
-    assert replaced == []

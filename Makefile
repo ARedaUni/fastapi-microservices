@@ -15,6 +15,8 @@ SHIP   = COPYFILE_DISABLE=1 tar c --no-xattrs load contract | kubectl exec -i de
 # testkit, the shared integration harness, sits outside both build contexts too;
 # lint ships it so mypy can follow the tests' imports into it.
 KIT    = for pod in users canvas; do COPYFILE_DISABLE=1 tar c --no-xattrs testkit | kubectl exec -i deploy/$$pod-deployment -- tar x -C /app; done
+# Every top-level dir with an app/: the same test testkit/tests/ uses for a service.
+SERVICES = $(patsubst %/app/,%,$(wildcard */app/))
 # One suite on the host against its own containers: Docker, not the cluster.
 SUITE  = uv run --no-project --python 3.13 --with-requirements requirements-dev.txt --with-editable ../testkit \
 		python -m pytest -n 8 -p no:randomly tests --cov app --cov-report=term-missing:skip-covered --cov-fail-under 90
@@ -55,8 +57,11 @@ integration:  ## Run each service's suite on the host (`svc=canvas` for one): ne
 	@for image in postgres:12 redis:alpine; do \
 		docker image inspect $$image >/dev/null 2>&1 || docker pull -q $$image >/dev/null; \
 	done
+	@# The rules every service is held to (testkit/tests/), first: under a second,
+	@# no Docker, and a broken rule says so before any container starts.
+	@cd testkit && uv run --no-project --python 3.13 --with pytest python -m pytest -q tests
 	@# `svc=canvas` runs one suite: an agent working on one service waits for no other.
-	@for s in $(or $(svc),users canvas); do (cd $$s && $(SUITE)) || exit 1; done
+	@for s in $(or $(svc),$(SERVICES)); do (cd $$s && $(SUITE)) || exit 1; done
 
 
 .PHONY: e2e
