@@ -57,11 +57,26 @@ integration:  ## Run each service's suite on the host (`svc=canvas` for one): ne
 	@for image in postgres:12 redis:alpine; do \
 		docker image inspect $$image >/dev/null 2>&1 || docker pull -q $$image >/dev/null; \
 	done
-	@# The rules every service is held to (testkit/tests/), first: under a second,
-	@# no Docker, and a broken rule says so before any container starts.
-	@cd testkit && uv run --no-project --python 3.13 --with pytest python -m pytest -q tests
+	@# testkit's own tests first: the rules every service is held to, and warm
+	@# reuse. Seconds, and a broken rule says so before any suite starts.
+	@cd testkit && uv run --no-project --python 3.13 --with pytest \
+		--with testcontainers==4.15.0 --with redis==5.3.1 --with pytest-xdist==3.8.0 --with-editable . \
+		python -m pytest -q -n 5 tests
 	@# `svc=canvas` runs one suite: an agent working on one service waits for no other.
 	@for s in $(or $(svc),$(SERVICES)); do (cd $$s && $(SUITE)) || exit 1; done
+
+
+.PHONY: quick
+quick:  ## The inner loop: one service's tests on warm containers, no coverage gate - `svc` needed, `t` a file or node id
+	@$(if $(svc),,$(error svc= is required, e.g. make quick svc=canvas t=tests/test_health.py))
+	@# Same containers as last run, emptied first; `make stores-down` removes them.
+	@cd $(svc) && TESTKIT_WARM=1 uv run --no-project --python 3.13 --with-requirements requirements-dev.txt \
+		--with-editable ../testkit python -m pytest -q -p no:randomly $(or $(t),tests)
+
+
+.PHONY: stores-down
+stores-down:  ## Remove the containers `make quick` keeps warm
+	@docker ps -aq --filter label=testkit.warm | xargs docker rm -f -v >/dev/null 2>&1 || true
 
 
 .PHONY: e2e

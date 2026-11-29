@@ -42,10 +42,7 @@ def pytest_load_initial_conftests(early_config: pytest.Config) -> None:
             "FIRST_USER_EMAIL": "admin@example.com",
             "FIRST_USER_PASSWORD": secrets.token_hex(16),
         },
-        setup=[
-            ["-m", "alembic", "upgrade", "head"],
-            ["-m", "scripts.initial_data"],  # the seed production's prestart runs
-        ],
+        seed=[["scripts.initial_data"]],  # the seed production's prestart runs
     )
 
 
