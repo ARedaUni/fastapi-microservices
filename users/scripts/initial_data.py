@@ -6,7 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
-from app.core.database import SessionLocal
+from app.core.database import SessionLocal, engine
 from app.core.security import get_password_hash
 from app.models.users import User
 
@@ -30,6 +30,10 @@ async def main():
     logger.info("Creating initial data")
     async with SessionLocal() as session:
         await create_first_user(session)
+    # Its pooled connections belong to this event loop, which ends here; a
+    # process that carries on (the test harness runs this in-process) must not
+    # be handed them.
+    await engine.dispose()
     logger.info("Initial data created")
 
 

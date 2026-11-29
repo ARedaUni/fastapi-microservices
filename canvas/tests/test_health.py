@@ -18,7 +18,7 @@ async def test_health_reports_503_when_redis_is_unreachable(anonymous):
     partitioned node does, so the probe's own one-second timeout is what
     answers.
     """
-    redis = containers.container("redis").get_wrapped_container()
+    redis = containers.container("redis")
     redis.pause()
     try:
         assert (await anonymous.get(HEALTH)).status_code == 503

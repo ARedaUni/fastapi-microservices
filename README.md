@@ -172,6 +172,8 @@ app against the wrong schema.
 | `make up` | Deploy the stack with Tilt, waiting until it is ready |
 | `make down` | Stop Tilt and delete what it deployed |
 | `make integration` | Each service's pytest suite on the host, against its own Postgres/Redis containers (Docker only, no cluster), with the coverage gate |
+| `make quick svc=canvas t=tests/test_auth.py` | The inner loop: one service's tests (or one file or node id) on warm containers, no coverage gate |
+| `make stores-down` | Remove the containers `make quick` keeps warm |
 | `make tests` | The canvas page's model tests (`node --test`) |
 | `make contract` | Cross-service tests: the two services still agree about a token |
 | `make lint` | `ruff check`, `ruff format --check`, `mypy` |
@@ -193,6 +195,13 @@ service it stands in for (`users/tests/test_stand_in.py`), so a consumer's green
 can't outlive a change to its provider. `testkit/` is also where the per-worker
 container harness lives; a service joins by declaring its stores in its own
 `tests/containers.py`.
+
+**Which command when.** While changing a service, run `make quick svc=<svc>
+t=<test>` after each edit. Its first run starts containers as usual, and after
+that it reuses them, so one test takes about 1.2 s (canvas) or 1.9 s (users),
+against about 4 s cold. Each run empties the containers back to a cold run's
+state first, and a change under `migrations/` replaces them. Before you push,
+run `make integration`, the full cold check that CI runs.
 
 `make integration` first runs `testkit/tests/test_rules.py`, the rules every
 service is held to. Any top-level directory with a `pyproject.toml` and an
