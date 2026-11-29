@@ -120,24 +120,27 @@ def _reusable(labels: Dict[str, str]) -> Any:
     return None
 
 
+def _psql(c: Any, sql: str) -> Any:
+    env = dict(e.split("=", 1) for e in c.attrs["Config"]["Env"])
+    return c.exec_run(
+        ["psql", "-U", env["POSTGRES_USER"], "-d", env["POSTGRES_DB"]]
+        + ["-tAv", "ON_ERROR_STOP=1", "-c", sql]
+    )
+
+
+def _migrated(c: Any) -> bool:
+    """Whether last run's migrate finished. The fingerprint can't say: a run
+    stopped mid-migrate, or failed on app code it imports, leaves the same one."""
+    done = _psql(c, "SELECT count(*) FROM alembic_version")
+    return done.exit_code == 0 and done.output.strip() != b"0"
+
+
 def _empty(kind: str, c: Any) -> None:
     """Back to how a cold run finds it: no rows (the schema stays), no keys."""
     if kind == "postgres":
-        env = dict(e.split("=", 1) for e in c.attrs["Config"]["Env"])
-        command = [
-            "psql",
-            "-U",
-            env["POSTGRES_USER"],
-            "-d",
-            env["POSTGRES_DB"],
-            "-v",
-            "ON_ERROR_STOP=1",
-            "-c",
-            _TRUNCATE,
-        ]
+        done = _psql(c, _TRUNCATE)
     else:
-        command = ["redis-cli", "FLUSHALL"]
-    done = c.exec_run(command)
+        done = c.exec_run(["redis-cli", "FLUSHALL"])
     if done.exit_code:
         raise RuntimeError(f"emptying warm {kind} failed:\n{done.output.decode()}")
 
@@ -204,6 +207,9 @@ def _store(kind: str, service: str, root: Path) -> Tuple[Dict[str, str], bool]:
     if _warm():
         labels = _labels(service, kind, _fingerprint(root, _IMAGES[kind]))
         c = _reusable(labels)
+        if c is not None and kind == "postgres" and not _migrated(c):
+            c.remove(force=True, v=True)
+            c = None
         if c is not None:
             _empty(kind, c)
     reused = c is not None

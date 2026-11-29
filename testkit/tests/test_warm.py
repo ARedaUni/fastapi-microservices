@@ -32,20 +32,29 @@ def service(monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
     for c in docker.from_env().containers.list(
         all=True, filters={"label": f"testkit.service={name}"}
     ):
-        c.remove(force=True)
+        c.remove(force=True, v=True)
 
 
 # Stand-ins for `alembic upgrade head` and a seed script: each notes the step
 # and the process it ran in.
 LOGS = "import os, pathlib\npathlib.Path('steps.log').open('a').write(f'{STEP} {os.getpid()}\\n')\n"
 
+# What alembic leaves behind once it reaches head.
+MIGRATES = """
+import os
+from testkit import containers
+containers.container("postgres").exec_run(["psql", "-U", os.environ["POSTGRES_USER"],
+    "-d", os.environ["POSTGRES_DB"], "-c",
+    "CREATE TABLE alembic_version (version_num text); INSERT INTO alembic_version VALUES ('head')"])
+"""
+
 
 @pytest.fixture()
 def root(tmp_path: Path) -> Path:
     (tmp_path / "migrations").mkdir()
     (tmp_path / "migrations" / "0001.py").write_text("first")
-    for step in ("migrated", "seeded"):
-        (tmp_path / f"{step}.py").write_text(f"STEP = '{step}'\n" + LOGS)
+    (tmp_path / "migrated.py").write_text("STEP = 'migrated'\n" + LOGS + MIGRATES)
+    (tmp_path / "seeded.py").write_text("STEP = 'seeded'\n" + LOGS)
     return tmp_path
 
 
@@ -88,8 +97,6 @@ def psql(pg: Any, sql: str) -> str:
 
 def test_a_warm_run_reuses_the_containers_and_finds_them_empty(service, root):
     pg, redis = run(service, root)
-    psql(pg, "CREATE TABLE alembic_version (version_num text)")
-    psql(pg, "INSERT INTO alembic_version VALUES ('head')")
     psql(pg, "CREATE TABLE notes (id serial, body text)")
     psql(pg, "INSERT INTO notes (body) VALUES ('left by the last run')")
     redis.exec_run(["redis-cli", "SET", "left", "by the last run"])
@@ -123,6 +130,21 @@ def test_a_warm_run_skips_migrating_but_still_seeds(service, root):
     # Emptying kept the schema, so only the first run migrates; the seed went
     # with the rows, so both runs seed.
     assert steps(root) == ["migrated", "seeded", "seeded"]
+
+
+def test_a_migration_that_failed_runs_again_next_time(service, root):
+    """Stopped mid-migrate (Ctrl-C), or failed on app code it imports: either
+    way migrations/ is unchanged, so the fingerprint alone would call the
+    database ready."""
+    migrates = (root / "migrated.py").read_text()
+    (root / "migrated.py").write_text("raise SystemExit(1)")
+    with pytest.raises(RuntimeError):
+        run(service, root)
+
+    (root / "migrated.py").write_text(migrates)
+    run(service, root)
+
+    assert steps(root) == ["migrated", "seeded"]
 
 
 def test_setup_runs_in_this_process(service, root):
